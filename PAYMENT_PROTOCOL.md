@@ -187,6 +187,11 @@ The accepted governance/Tribunal changes are source changes for a fresh configur
   and initialize through `initialize(token,shares,distributor,magister,admin,tribunal,petty,major)`.
   Whole-package updates require at least 65%; proposals freeze their expense tier/cap and tax
   revision. Backend creation/voucher integration must use the new ABI before activation.
+- The factory's signed **Syndicate** voucher (`SyndicateDeploymentVoucher`) also includes
+  `uint256 pettyLimit,uint256 majorLimit` after `memberGrades` (`0 < pettyLimit <= majorLimit`).
+  Unilateral `spendPetty` and compiled `500 / 25,000` defaults are removed; spending uses
+  `proposeSpend` (≥50.001% up to `pettyLimit`, ≥65% up to `majorLimit`) and limit changes use
+  `proposeLimits` (≥65%) via snapshot votes.
 - Syndicate demotion uses the current grade's kick protection with the target excluded.
   Admission/promotion uses the new grade; zero-threshold Grade 1/2 admission is Primus-only.
   Voting weight snapshots and membership/leadership versions reject stale and recycled actions.
@@ -196,8 +201,8 @@ The accepted governance/Tribunal changes are source changes for a fresh configur
 - `judicialClaimTrade(asset,from,to,amount)` is Tribunal-only. It debits only that debtor's
   EURO `tradeProceeds` and transfers the exact amount; it neither consumes pooled earnings
   nor moves marketplace APU. Ordinary judicial pooled/account recovery remains separate.
-- Supported payment-token decimals are 0-72. Consortium initial limits are owner-selected;
-  Syndicate's existing 500/25,000 defaults scale actual token decimals instead of assuming 18.
+- Both Consortium and Syndicate initial spending limits (`pettyLimit`, `majorLimit`) are
+  founder-selected exact token base units with no compiled defaults.
 
 No deployment or organization-workflow activation is implied. See the current
 [readiness review](audit/CHIADO_READINESS.md) and [release record](DEPLOYMENTS.md).
