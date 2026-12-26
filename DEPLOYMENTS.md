@@ -1,5 +1,27 @@
 # Juvantia Smart Contract Deployments
 
+## UUPS upgrade — open-ended TradeHub orders & vote-governed Syndicate — 2026-12-26
+
+Upgraded from source [`30e910d`](https://github.com/juvantia/contract/commit/30e910d) on Gnosis Chiado (chain ID 10200).
+All **9 deployment/upgrade transactions succeeded** (`status=0x1`) in blocks **24654436–24654437**.
+All four ERC-1967 proxy addresses, owners, and cross-contract bindings remained unchanged.
+
+Changes live on the upgraded proxies:
+- **`JuvantiaTradeHub` + `JuvantiaPaymentRegistry` + `JuvantiaRevenueDistributor`**: orders are open-ended (`orderExpiresAt = 0`) and lock the listing-time tax revision via `tradeRule(categoryId, revision, issuedAt)`. Signed invoices continue enforcing `MAX_QUOTE_TTL = 7 days` via `quotedRule`.
+- **`SyndicateFactory` + `Syndicate` template**: removed hardcoded `500 / 25,000` limits and unilateral `spendPetty`. New clones accept `pettyLimit` / `majorLimit` in the signed voucher and govern spending via `proposeSpend` (≥50.001% petty / ≥65% major) and `proposeLimits` (≥65%).
+
+| Role | New address | Block | Transaction |
+| --- | --- | ---: | --- |
+| registryImplementation | `0x663b063077862099067485aab15745a006b63ca1` | 24654436 | `0xa9c6b4c6b15b2137400a4279dce1ddf3c4a28ff5c6e759e850b634ae1764088a` |
+| registry upgrade (`0x867c…8079`) | `0x663b063077862099067485aab15745a006b63ca1` | 24654436 | `0xf6e707c87a0fa48d14de21226e1bb2500fc4bca65ea8d8213f97ca6dd6da9917` |
+| revenueImplementation | `0x45fecc6f0b7bfa0c51748f7e057ea352295797d0` | 24654436 | `0x26169cbb29840adb53221cedb079c450cac57eae60d5c84eb8e93fe3f07c5c4f` |
+| revenue upgrade (`0x99c4…09c8`) | `0x45fecc6f0b7bfa0c51748f7e057ea352295797d0` | 24654436 | `0x62743ac8a85a3783aac4585e4eaba7896702a7df428a4205ded03173adf2b1e7` |
+| tradeImplementation | `0xe1bc5cdca7a46dbdd1236616c18a528bfd014762` | 24654436 | `0x3dd2731ed6232c4237fe1e32bdafe619a04385a30f3f6964aa79ffa6dc71c679` |
+| trade upgrade (`0xae97…c1d2`) | `0xe1bc5cdca7a46dbdd1236616c18a528bfd014762` | 24654436 | `0xc839a10f920f20267c67b4191ca79eb209aece9a3c525e5f47c5133d268f4218` |
+| syndicateImplementation | `0x1f33812fd1cc6dc37c633c01f0925c9f9a5d9901` | 24654437 | `0x606c9d6cc35635e8144ea905d1216e05783f0841ff0acffba2e4052a4b3ecaaf` |
+| syndicateFactoryImplementation | `0x2be9f6429b037f31619acccc7cbd8281ff5bd4bf` | 24654437 | `0xd88ddc9eb13574b1c154b1715a3da7c21d899fb9b31519351d8696d56a8594ea` |
+| syndicateFactory upgrade (`0x8a6e…50c1`) | `0x2be9f6429b037f31619acccc7cbd8281ff5bd4bf` | 24654437 | `0x5cb02be944dd0c210969cab8b1b65908c5c5730de118fddd8a1443f7bacbb596` |
+
 ## Current Chiado UUPS infrastructure — 2026-10-26
 
 The owner's requested financial infrastructure is deployed on Gnosis Chiado (chain ID 10200)
