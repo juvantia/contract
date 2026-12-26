@@ -99,7 +99,7 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
         orderCategory[orderId] = categoryId;
         orderRevision[orderId] = revenueDistributor.paymentRegistry().currentRevision(categoryId);
         orderOpenedAt[orderId] = block.timestamp;
-        orderExpiresAt[orderId] = block.timestamp + 7 days;
+        orderExpiresAt[orderId] = 0; // Orders never expire; tax revision stays locked from listing.
         emit OrderCreated(orderId, msg.sender, assetToken, amount, pricePerToken);
         return orderId;
     }

@@ -192,6 +192,8 @@ contract TribunalSeizureTest is ProtocolFixture {
             gradeCount: 6,
             members: members,
             memberGrades: grades,
+            pettyLimit: 500 ether,
+            majorLimit: 25_000 ether,
             deadline: block.timestamp + 1 hours,
             salt: keccak256("salt-s-1")
         });

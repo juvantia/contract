@@ -90,6 +90,16 @@ contract JuvantiaPaymentRegistry is OwnableUpgradeable, UUPSUpgradeable {
         return version.rule;
     }
 
+    /// @notice Permanent locked revision for open-ended TradeHub escrow orders.
+    function tradeRule(bytes32 categoryId, uint256 revision, uint256 issuedAt) external view returns (Rule memory) {
+        require(revision != 0 && revision <= currentRevision[categoryId], "Unknown rule");
+        Version memory version = versions[categoryId][revision];
+        require(version.rule.active, "Inactive rule");
+        require(issuedAt >= version.publishedAt && issuedAt <= block.timestamp, "Invalid quote time");
+        require(version.supersededAt == 0 || issuedAt <= version.supersededAt, "Stale quote");
+        return version.rule;
+    }
+
     function calculate(Rule memory rule, uint256 gross) public pure returns (uint256 tax, uint256 net) {
         require(gross > 0, "Invalid payment");
         require(rule.taxBps <= 10_000, "Invalid rates");

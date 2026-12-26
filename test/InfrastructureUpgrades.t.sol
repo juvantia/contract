@@ -290,6 +290,8 @@ contract InfrastructureUpgradesTest is ProtocolFixture {
                 6,
                 members,
                 grades,
+                500 ether,
+                25_000 ether,
                 address(this),
                 address(0)
             )

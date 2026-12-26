@@ -61,6 +61,8 @@ abstract contract SyndicateFactoryFixture is ProtocolFixture {
             gradeCount: 6,
             members: members,
             memberGrades: grades,
+            pettyLimit: 500 ether,
+            majorLimit: 25_000 ether,
             deadline: block.timestamp + 1 hours,
             salt: draftId
         });
@@ -182,6 +184,8 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
             gradeCount: 6,
             members: members,
             memberGrades: grades,
+            pettyLimit: 500 ether,
+            majorLimit: 25_000 ether,
             deadline: block.timestamp + 1 hours,
             salt: draftId
         });
@@ -218,6 +222,8 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
             gradeCount: 6,
             members: members,
             memberGrades: grades,
+            pettyLimit: 500 ether,
+            majorLimit: 25_000 ether,
             deadline: block.timestamp + 1 hours,
             salt: draftId
         });
@@ -270,6 +276,8 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
             gradeCount: 6,
             members: members,
             memberGrades: grades,
+            pettyLimit: 500 ether,
+            majorLimit: 25_000 ether,
             deadline: block.timestamp + 1 hours,
             salt: draftId
         });
@@ -392,7 +400,7 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
         assertEq(syndicate.pointsOf(bob), (uint256(2) * 100_000) / 34);
     }
 
-    function testPrimusPettySpending() public {
+    function testGovernedSpendingAndLimitUpdates() public {
         bytes32 draftId = keccak256("syn-spend");
         SyndicateFactory.SyndicateDeploymentVoucher memory voucher = _buildVoucher(draftId, 0);
         bytes memory sig = _signVoucher(voucher);
@@ -404,18 +412,88 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
         syndicate.depositOperating(5_000 ether, keccak256("syn-dep"), keccak256("OPERATING_RECEIPT"));
         assertEq(syndicate.operatingBalance(), 5_000 ether);
 
-        vm.prank(bob);
-        vm.expectRevert("Only primus");
-        syndicate.spendPetty(bob, 100 ether, keccak256("syn-petty-1"), keccak256("OPERATING_EXPENSE"));
-
+        // No unilateral spendPetty selector exists
         vm.prank(alice);
-        syndicate.spendPetty(carol, 200 ether, keccak256("syn-petty-1"), keccak256("OPERATING_EXPENSE"));
+        (bool ok,) = address(syndicate)
+            .call(
+                abi.encodeWithSignature(
+                    "spendPetty(address,uint256,bytes32,bytes32)",
+                    carol,
+                    100 ether,
+                    keccak256("syn-old-petty"),
+                    keccak256("OPERATING_EXPENSE")
+                )
+            );
+        assertFalse(ok);
+
+        // Petty spend (Alice holds 32/34 = 94.1% >= 50.001%, executes immediately)
+        vm.prank(alice);
+        syndicate.proposeSpend(carol, 200 ether, keccak256("syn-petty-1"), keccak256("OPERATING_EXPENSE"));
         assertEq(revenue.accountRevenue(carol), 200 ether);
         assertEq(syndicate.operatingBalance(), 4_800 ether);
 
+        // Major spend above pettyLimit (<= majorLimit) also governed
         vm.prank(alice);
-        vm.expectRevert("Invalid or exceeding petty limit");
-        syndicate.spendPetty(carol, 600 ether, keccak256("syn-petty-2"), keccak256("OPERATING_EXPENSE"));
+        syndicate.proposeSpend(carol, 600 ether, keccak256("syn-major-1"), keccak256("OPERATING_EXPENSE"));
+        assertEq(revenue.accountRevenue(carol), 800 ether);
+        assertEq(syndicate.operatingBalance(), 4_200 ether);
+
+        // Updating limits via vote
+        vm.prank(alice);
+        syndicate.proposeLimits(100 ether, 1_000 ether);
+        assertEq(syndicate.pettyLimit(), 100 ether);
+        assertEq(syndicate.majorLimit(), 1_000 ether);
+
+        // Exceeding new majorLimit reverts
+        vm.prank(alice);
+        vm.expectRevert(Syndicate.InvalidParam.selector);
+        syndicate.proposeSpend(carol, 1_001 ether, keccak256("syn-too-big"), keccak256("OPERATING_EXPENSE"));
+    }
+
+    function testSpendAndLimitsRequireCoFounderVote() public {
+        bytes32 draftId = keccak256("syn-spend-vote");
+        address[] memory members = new address[](1);
+        members[0] = bob;
+        uint8[] memory grades = new uint8[](1);
+        grades[0] = 6;
+
+        SyndicateFactory.SyndicateDeploymentVoucher memory voucher = SyndicateFactory.SyndicateDeploymentVoucher({
+            draftId: draftId,
+            name: "VotedSyndicate",
+            primus: alice,
+            presetType: 0,
+            gradeCount: 6,
+            members: members,
+            memberGrades: grades,
+            pettyLimit: 100 ether,
+            majorLimit: 1_000 ether,
+            deadline: block.timestamp + 1 hours,
+            salt: draftId
+        });
+        Syndicate syndicate = Syndicate(factory.createSyndicate(voucher, _signVoucher(voucher)));
+        euroToken.approve(address(revenue), 1_000 ether);
+        syndicate.depositOperating(1_000 ether, keccak256("syn-dep-v"), keccak256("OPERATING_RECEIPT"));
+
+        // Alice (50%) alone cannot execute petty spend (needs >= 50.001%)
+        vm.prank(alice);
+        uint256 spendId =
+            syndicate.proposeSpend(carol, 50 ether, keccak256("syn-petty-v"), keccak256("OPERATING_EXPENSE"));
+        assertEq(revenue.accountRevenue(carol), 0);
+
+        // Bob votes -> 100% >= 50.001%, executes immediately
+        vm.prank(bob);
+        syndicate.supportAction(spendId);
+        assertEq(revenue.accountRevenue(carol), 50 ether);
+
+        // Alice (50%) alone cannot change limits (needs >= 65%)
+        vm.prank(alice);
+        uint256 limId = syndicate.proposeLimits(200 ether, 2_000 ether);
+        assertEq(syndicate.pettyLimit(), 100 ether);
+
+        vm.prank(bob);
+        syndicate.supportAction(limId);
+        assertEq(syndicate.pettyLimit(), 200 ether);
+        assertEq(syndicate.majorLimit(), 2_000 ether);
     }
 
     function testCannotReinitializeSyndicate() public {
@@ -436,6 +514,8 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
                     grades: 6,
                     members: new address[](0),
                     memberGrades: new uint8[](0),
+                    pettyLimit: 100 ether,
+                    majorLimit: 1_000 ether,
                     admin: bob,
                     tribunal: address(0)
                 })

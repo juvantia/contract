@@ -352,39 +352,45 @@ contract SyndicateDecimalsTest is Test {
             grades: 6,
             members: new address[](0),
             memberGrades: new uint8[](0),
+            pettyLimit: 500 * 1e6,
+            majorLimit: 25_000 * 1e6,
             admin: address(this),
             tribunal: address(0)
         });
     }
 
-    function testSixDecimalDefaultsAndPettySpendingUseActualBaseUnits() public {
+    function testSixDecimalCustomLimitsAndGovernedSpendUseActualBaseUnits() public {
         (SyndicateDecimalToken token, Syndicate clan, JuvantiaRevenueDistributor distributor) = _configure(6);
         clan.initialize(_params(token, distributor));
         assertEq(clan.pettyLimit(), 500 * 1e6);
         assertEq(clan.majorLimit(), 25_000 * 1e6);
         token.mint(address(clan), 1_000 * 1e6);
         vm.prank(alice);
-        vm.expectRevert("Invalid or exceeding petty limit");
-        clan.spendPetty(recipient, 501 * 1e6, keccak256("too much"), keccak256("expense"));
+        vm.expectRevert(Syndicate.BadState.selector);
+        clan.proposeSpend(recipient, 1_001 * 1e6, keccak256("too much"), keccak256("expense"));
         vm.prank(alice);
-        clan.spendPetty(recipient, 500 * 1e6, keccak256("approved"), keccak256("expense"));
+        clan.proposeSpend(recipient, 500 * 1e6, keccak256("approved"), keccak256("expense"));
         assertEq(clan.operatingBalance(), 500 * 1e6);
         assertEq(distributor.accountRevenue(recipient), 500 * 1e6);
         distributor.claimAccountFor(recipient);
         assertEq(token.balanceOf(recipient), 500 * 1e6);
     }
 
-    function testUnsupportedDecimalsFailBeforeExponentOrLimitOverflow() public {
-        (SyndicateDecimalToken token, Syndicate clan, JuvantiaRevenueDistributor distributor) = _configure(73);
+    function testZeroOrInvertedLimitsRevert() public {
+        (SyndicateDecimalToken token, Syndicate clan, JuvantiaRevenueDistributor distributor) = _configure(6);
         Syndicate.SyndicateInitParams memory params = _params(token, distributor);
-        vm.expectRevert(Syndicate.InvalidTokenDecimals.selector);
+        params.pettyLimit = 0;
+        vm.expectRevert(Syndicate.InvalidParam.selector);
         clan.initialize(params);
     }
 
-    function testMaximumSupportedDecimalsKeepDefaultLimitsRepresentable() public {
-        (SyndicateDecimalToken token, Syndicate clan, JuvantiaRevenueDistributor distributor) = _configure(72);
-        clan.initialize(_params(token, distributor));
-        assertEq(clan.pettyLimit(), 500 * 10 ** uint256(72));
-        assertEq(clan.majorLimit(), 25_000 * 10 ** uint256(72));
+    function testLargeCustomLimitsStayRepresentable() public {
+        (SyndicateDecimalToken token, Syndicate clan, JuvantiaRevenueDistributor distributor) = _configure(18);
+        Syndicate.SyndicateInitParams memory params = _params(token, distributor);
+        params.pettyLimit = 100 ether;
+        params.majorLimit = 10_000 ether;
+        clan.initialize(params);
+        assertEq(clan.pettyLimit(), 100 ether);
+        assertEq(clan.majorLimit(), 10_000 ether);
     }
 }

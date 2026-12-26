@@ -331,6 +331,27 @@ contract JuvantiaTradeHubTest is ProtocolFixture {
         assertEq(revenue.claimFor(address(asset), alice), 200 ether);
     }
 
+    function testOpenEndedOrderNeverExpiresAndKeepsListingTaxRevision() public {
+        uint256 id = createOrder(100 ether, 2 ether, keccak256("SHARE_TRADE"));
+        assertEq(trade.orderExpiresAt(id), 0);
+
+        // Admin raises SHARE_TRADE tax to 25% later
+        _publish("SHARE_TRADE", false, 4, 1, 2500);
+
+        // Advance well past the old 7-day window (90 days!)
+        vm.warp(block.timestamp + 90 days);
+
+        vm.startPrank(bob);
+        euroToken.approve(address(revenue), 200 ether);
+        trade.fillOrder(id, 100 ether);
+        vm.stopPrank();
+
+        // Buyer gets shares, seller keeps the 0% listing-time tax revision
+        assertEq(asset.balanceOf(bob), 100 ether);
+        assertEq(revenue.tradeProceeds(address(asset), alice), 200 ether);
+        assertEq(aerarium.totalCollected(), 0);
+    }
+
     function testFuzzTradeAndYieldConservation(uint96 listed, uint96 bought, uint96 income) public {
         uint256 amount = bound(uint256(listed), 1, 100_000 ether);
         uint256 filled = bound(uint256(bought), 1, amount);

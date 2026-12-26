@@ -19,12 +19,14 @@ contract SyndicateFactory is UUPSUpgradeable, OwnableUpgradeable, EIP712Upgradea
         uint8 gradeCount;
         address[] members;
         uint8[] memberGrades;
+        uint256 pettyLimit;
+        uint256 majorLimit;
         uint256 deadline;
         bytes32 salt;
     }
 
     bytes32 public constant SYNDICATE_VOUCHER_TYPEHASH = keccak256(
-        "SyndicateDeploymentVoucher(bytes32 draftId,string name,address primus,uint8 presetType,uint8 gradeCount,address[] members,uint8[] memberGrades,uint256 deadline,bytes32 salt)"
+        "SyndicateDeploymentVoucher(bytes32 draftId,string name,address primus,uint8 presetType,uint8 gradeCount,address[] members,uint8[] memberGrades,uint256 pettyLimit,uint256 majorLimit,uint256 deadline,bytes32 salt)"
     );
 
     address public immutable syndicateImplementation;
@@ -103,6 +105,8 @@ contract SyndicateFactory is UUPSUpgradeable, OwnableUpgradeable, EIP712Upgradea
                     voucher.gradeCount,
                     _hashAddresses(voucher.members),
                     _hashUint8s(voucher.memberGrades),
+                    voucher.pettyLimit,
+                    voucher.majorLimit,
                     voucher.deadline,
                     voucher.salt
                 )
@@ -139,6 +143,8 @@ contract SyndicateFactory is UUPSUpgradeable, OwnableUpgradeable, EIP712Upgradea
                     grades: voucher.gradeCount,
                     members: voucher.members,
                     memberGrades: voucher.memberGrades,
+                    pettyLimit: voucher.pettyLimit,
+                    majorLimit: voucher.majorLimit,
                     admin: owner(),
                     tribunal: tribunal
                 })

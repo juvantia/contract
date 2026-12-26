@@ -6,7 +6,6 @@ import {PaymentSettlement} from "../PaymentSettlement.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
@@ -25,7 +24,9 @@ contract Syndicate is Initializable, ReentrancyGuard {
         AddMember,
         KickMember,
         ChangeGrade,
-        ReplacePrimus
+        ReplacePrimus,
+        SetLimits,
+        Spend
     }
 
     enum CollectionStatus {
@@ -111,12 +112,17 @@ contract Syndicate is Initializable, ReentrancyGuard {
     mapping(address => uint256) private memberVersion;
     uint48 private votingClock;
     uint32 private leadershipVersion;
+    mapping(uint256 => bytes) private actionPayloads;
 
     error StaleAction();
     error IneligibleVoter();
-    error InvalidTokenDecimals();
+    error InvalidParam();
+    error BadState();
+    error InvalidMember();
+    error ChargesDeferred();
 
     event PrimusChanged(address indexed oldPrimus, address indexed newPrimus);
+    event SpendingLimitsChanged(uint256 pettyLimit, uint256 majorLimit);
     event AdminSet(address indexed oldAdmin, address indexed newAdmin);
     event TribunalSet(address indexed oldTribunal, address indexed newTribunal);
     event JudicialPaymentSeized(address indexed recipient, uint256 amount);
@@ -151,6 +157,8 @@ contract Syndicate is Initializable, ReentrancyGuard {
         uint8 grades;
         address[] members;
         uint8[] memberGrades;
+        uint256 pettyLimit;
+        uint256 majorLimit;
         address admin;
         address tribunal;
     }
@@ -161,7 +169,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     modifier onlyAdmin() {
-        require(msg.sender == admin, "Only admin");
+        if (msg.sender != admin) revert IneligibleVoter();
         _;
     }
 
@@ -171,7 +179,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     modifier onlyMember() {
-        require(isMember[msg.sender], "Only member");
+        if (!isMember[msg.sender]) revert IneligibleVoter();
         _;
     }
 
@@ -180,17 +188,16 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     function initialize(SyndicateInitParams calldata params) external initializer {
-        require(params.token.code.length > 0, "Invalid token");
-        require(params.primus != address(0), "Invalid primus");
-        require(params.admin != address(0), "Invalid admin");
-        require(params.grades == GRADE_COUNT, "Syndicate must have 6 grades");
-        require(uint8(params.preset) <= 1, "Invalid preset");
-        require(params.members.length == params.memberGrades.length, "Members and grades length mismatch");
+        if (params.token.code.length == 0 || params.primus == address(0) || params.admin == address(0)) {
+            revert InvalidParam();
+        }
+        if (params.grades != GRADE_COUNT || uint8(params.preset) > 1) revert InvalidParam();
+        if (params.members.length != params.memberGrades.length) revert InvalidParam();
 
         paymentToken = IERC20(params.token);
-        require(
-            address(JuvantiaRevenueDistributor(params.distributor).revenueToken()) == params.token, "Token mismatch"
-        );
+        if (address(JuvantiaRevenueDistributor(params.distributor).revenueToken()) != params.token) {
+            revert InvalidParam();
+        }
         revenueDistributor = JuvantiaRevenueDistributor(params.distributor);
         primus = params.primus;
         admin = params.admin;
@@ -198,11 +205,9 @@ contract Syndicate is Initializable, ReentrancyGuard {
         presetType = params.preset;
         gradeCount = GRADE_COUNT;
 
-        uint8 decimals = IERC20Metadata(params.token).decimals();
-        if (decimals > 72) revert InvalidTokenDecimals();
-        uint256 tokenUnit = 10 ** uint256(decimals);
-        pettyLimit = 500 * tokenUnit;
-        majorLimit = 25_000 * tokenUnit;
+        if (params.pettyLimit == 0 || params.majorLimit < params.pettyLimit) revert InvalidParam();
+        pettyLimit = params.pettyLimit;
+        majorLimit = params.majorLimit;
 
         // Register Primus as initial member holding Grade 6
         uint256 primusWeight = getWeightForGrade(PRIMUS_REQUIRED_GRADE);
@@ -281,9 +286,8 @@ contract Syndicate is Initializable, ReentrancyGuard {
     /// Candidate must accept onchain via acceptInvitation().
     function inviteMember(address newMember, uint8 grade) public onlyPrimus {
         require(getAdmissionThreshold(grade) == 0, "Higher grades require voting action");
-        require(newMember != address(0) && newMember != address(this), "Invalid address");
-        require(!isMember[newMember], "Already member");
-        require(grade >= 1 && grade <= GRADE_COUNT, "Invalid grade");
+        if (newMember == address(0) || newMember == address(this) || isMember[newMember]) revert InvalidMember();
+        if (grade < 1 || grade > GRADE_COUNT) revert InvalidParam();
 
         invitations[newMember] = grade;
         ++memberVersion[newMember];
@@ -298,7 +302,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     /// @notice Candidate confirms and accepts the pending invitation with their own onchain transaction/signature.
     function acceptInvitation() external {
         uint8 grade = invitations[msg.sender];
-        require(grade > 0, "No pending invitation");
+        if (grade == 0) revert BadState();
         delete invitations[msg.sender];
 
         _addMember(msg.sender, grade);
@@ -307,7 +311,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     /// @notice Candidate explicitly declines the invitation.
     function declineInvitation() external {
-        require(invitations[msg.sender] > 0, "No pending invitation");
+        if (invitations[msg.sender] == 0) revert BadState();
         delete invitations[msg.sender];
         ++memberVersion[msg.sender];
         emit InvitationDeclined(msg.sender);
@@ -315,7 +319,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     /// @notice Primus cancels a pending invitation.
     function cancelInvitation(address invitee) external onlyPrimus {
-        require(invitations[invitee] > 0, "No pending invitation");
+        if (invitations[invitee] == 0) revert BadState();
         delete invitations[invitee];
         ++memberVersion[invitee];
         emit InvitationCancelled(invitee);
@@ -323,9 +327,8 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     function _addMember(address newMember, uint8 grade) internal {
         require(activeCollectionId == 0, "Active collection in progress");
-        require(newMember != address(0) && newMember != address(this), "Invalid address");
-        require(!isMember[newMember], "Already member");
-        require(grade >= 1 && grade <= GRADE_COUNT, "Invalid grade");
+        if (newMember == address(0) || newMember == address(this) || isMember[newMember]) revert InvalidMember();
+        if (grade < 1 || grade > GRADE_COUNT) revert InvalidParam();
 
         uint256 weight = getWeightForGrade(grade);
         isMember[newMember] = true;
@@ -344,15 +347,14 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     /// @notice Remove a member: self-exit always allowed; Primus kick allowed if Primus alone meets threshold.
     function removeMember(address member) external {
-        require(isMember[member], "Not a member");
-        require(member != primus, "Cannot remove primus");
+        if (!isMember[member] || member == primus) revert InvalidMember();
 
         if (msg.sender == member) {
             _removeMember(member);
             return;
         }
 
-        require(msg.sender == primus, "Only primus or self");
+        if (msg.sender != primus) revert IneligibleVoter();
         uint256 kickThreshold = getKickThreshold(memberGrades[member]);
         uint256 eligibleWeight = totalWeight - memberWeights[member];
 
@@ -366,8 +368,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     function _removeMember(address member) internal {
         require(activeCollectionId == 0, "Active collection in progress");
-        require(isMember[member], "Not a member");
-        require(member != primus, "Cannot remove primus");
+        if (!isMember[member] || member == primus) revert InvalidMember();
         uint256 weight = memberWeights[member];
         totalWeight -= weight;
         delete memberWeights[member];
@@ -399,10 +400,8 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     function _changeGrade(address member, uint8 newGrade) internal {
         require(activeCollectionId == 0, "Active collection in progress");
-        require(member != primus, "Cannot change primus grade");
-        require(isMember[member], "Not a member");
-        require(newGrade >= 1 && newGrade <= GRADE_COUNT, "Invalid grade");
-        require(memberGrades[member] != newGrade, "Same grade");
+        if (member == primus || !isMember[member]) revert InvalidMember();
+        if (newGrade < 1 || newGrade > GRADE_COUNT || memberGrades[member] == newGrade) revert InvalidParam();
 
         uint256 oldWeight = memberWeights[member];
         uint256 newWeight = getWeightForGrade(newGrade);
@@ -422,9 +421,8 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     function _setPrimus(address newPrimus) internal {
-        require(newPrimus != address(0) && newPrimus != address(this), "Invalid primus");
-        require(newPrimus != primus, "Already primus");
-        require(isMember[newPrimus] && memberGrades[newPrimus] == PRIMUS_REQUIRED_GRADE, "Primus must be Grade 6");
+        if (newPrimus == address(0) || newPrimus == address(this) || newPrimus == primus) revert InvalidParam();
+        if (!isMember[newPrimus] || memberGrades[newPrimus] != PRIMUS_REQUIRED_GRADE) revert InvalidMember();
 
         address oldPrimus = primus;
         primus = newPrimus;
@@ -447,33 +445,27 @@ contract Syndicate is Initializable, ReentrancyGuard {
         uint256 threshold;
         address excluded;
         if (aType == ActionType.AddMember) {
-            require(target != address(0) && target != address(this), "Invalid address");
-            require(!isMember[target], "Already member");
-            require(grade >= 1 && grade <= GRADE_COUNT, "Invalid grade");
+            if (target == address(0) || target == address(this) || isMember[target]) revert InvalidMember();
+            if (grade < 1 || grade > GRADE_COUNT) revert InvalidParam();
             threshold = getAdmissionThreshold(grade);
         } else if (aType == ActionType.KickMember) {
-            require(isMember[target], "Not a member");
-            require(target != primus, "Cannot kick primus");
-            require(msg.sender != target, "Target cannot propose self-kick");
+            if (!isMember[target] || target == primus || msg.sender == target) revert InvalidMember();
             threshold = getKickThreshold(memberGrades[target]);
             excluded = target;
         } else if (aType == ActionType.ChangeGrade) {
-            require(isMember[target], "Not a member");
-            require(target != primus, "Cannot change primus grade");
-            require(grade >= 1 && grade <= GRADE_COUNT, "Invalid grade");
-            require(memberGrades[target] != grade, "Same grade");
+            if (!isMember[target] || target == primus) revert InvalidMember();
+            if (grade < 1 || grade > GRADE_COUNT || memberGrades[target] == grade) revert InvalidParam();
             if (grade < memberGrades[target]) {
-                require(msg.sender != target, "Target cannot vote on demotion");
+                if (msg.sender == target) revert IneligibleVoter();
                 threshold = getKickThreshold(memberGrades[target]);
                 excluded = target;
             } else {
                 threshold = getAdmissionThreshold(grade);
             }
         } else if (aType == ActionType.ReplacePrimus) {
-            require(target != address(0) && target != address(this), "Invalid address");
-            require(target != primus, "Already primus");
+            if (target == address(0) || target == address(this) || target == primus) revert InvalidMember();
             require(isMember[target] && memberGrades[target] == PRIMUS_REQUIRED_GRADE, "New primus must be Grade 6");
-            require(msg.sender != primus, "Primus cannot propose self-impeachment");
+            if (msg.sender == primus) revert IneligibleVoter();
             threshold = 7_500;
             excluded = primus;
         }
@@ -540,7 +532,9 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     function _meetsThreshold(uint256 votes, uint256 eligible, uint256 threshold) private pure returns (bool) {
         if (eligible == 0) return false;
-        return threshold == 5_001 ? votes * 10_000 > 5_000 * eligible : votes * 10_000 >= threshold * eligible;
+        if (threshold == 5_001) return votes * 10_000 > 5_000 * eligible;
+        if (threshold == 50_001) return votes * 100_000 >= 50_001 * eligible;
+        return votes * 10_000 >= threshold * eligible;
     }
 
     function _recordVotingWeight(address member) private {
@@ -554,6 +548,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     function _validateAction(uint256 actionId) private view {
         GovernanceAction storage action = actions[actionId];
         if (action.target == address(0) || action.executed) revert StaleAction();
+        if (action.actionType == ActionType.SetLimits || action.actionType == ActionType.Spend) return;
         ActionRules storage rules = actionRules[actionId];
         if (rules.targetVersion != memberVersion[action.target]) revert StaleAction();
         if (action.actionType == ActionType.AddMember) {
@@ -582,6 +577,20 @@ contract Syndicate is Initializable, ReentrancyGuard {
             _changeGrade(action.target, action.grade);
         } else if (action.actionType == ActionType.ReplacePrimus) {
             _setPrimus(action.target);
+        } else if (action.actionType == ActionType.SetLimits) {
+            (uint256 p, uint256 m) = abi.decode(actionPayloads[actionId], (uint256, uint256));
+            if (p == 0 || m < p) revert InvalidParam();
+            pettyLimit = p;
+            majorLimit = m;
+            emit SpendingLimitsChanged(p, m);
+        } else if (action.actionType == ActionType.Spend) {
+            (address recipient, uint256 amount, bytes32 referenceId, bytes32 categoryId) =
+                abi.decode(actionPayloads[actionId], (address, uint256, bytes32, bytes32));
+            if (amount > operatingBalance()) revert BadState();
+            revenueDistributor.claimAccountFor(address(this));
+            paymentToken.forceApprove(address(revenueDistributor), amount);
+            revenueDistributor.pay(categoryId, referenceId, amount, 0, recipient);
+            emit OperatingSpent(recipient, referenceId, amount);
         }
 
         emit ActionExecuted(actionId, action.actionType, action.target);
@@ -596,7 +605,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
 
     /// @notice Deposit operating funds into Syndicate treasury.
     function depositOperating(uint256 amount, bytes32 referenceId, bytes32 categoryId) external nonReentrant {
-        require(amount > 0, "Zero amount");
+        if (amount == 0) revert InvalidParam();
         revenueDistributor.payFor(
             PaymentSettlement.Payment(referenceId, categoryId, 0, 0, address(this), address(0), amount, 0, 0),
             msg.sender
@@ -604,20 +613,43 @@ contract Syndicate is Initializable, ReentrancyGuard {
         emit OperatingDeposit(msg.sender, referenceId, amount);
     }
 
-    /// @notice Primus executes petty operational expenditure.
-    function spendPetty(address recipient, uint256 amount, bytes32 referenceId, bytes32 categoryId)
-        external
-        onlyPrimus
-        nonReentrant
-    {
-        require(recipient != address(0) && recipient != address(this), "Invalid recipient");
-        require(amount > 0 && amount <= pettyLimit, "Invalid or exceeding petty limit");
-        require(amount <= operatingBalance(), "Insufficient operating funds");
+    /// @notice Propose updating both spending limits together (>= 65% points vote).
+    function proposeLimits(uint256 newPetty, uint256 newMajor) external onlyMember returns (uint256 actionId) {
+        if (newPetty == 0 || newMajor < newPetty) revert InvalidParam();
+        return _createPayloadAction(ActionType.SetLimits, 6_500, abi.encode(newPetty, newMajor));
+    }
 
-        revenueDistributor.claimAccountFor(address(this));
-        paymentToken.forceApprove(address(revenueDistributor), amount);
-        revenueDistributor.pay(categoryId, referenceId, amount, 0, recipient);
-        emit OperatingSpent(recipient, referenceId, amount);
+    /// @notice Propose an operating expense (>= 50.001% up to pettyLimit, >= 65% up to majorLimit).
+    function proposeSpend(address recipient, uint256 amount, bytes32 referenceId, bytes32 categoryId)
+        external
+        onlyMember
+        nonReentrant
+        returns (uint256 actionId)
+    {
+        if (recipient == address(0) || recipient == address(this) || amount == 0 || amount > majorLimit) {
+            revert InvalidParam();
+        }
+        if (amount > operatingBalance()) revert BadState();
+        uint16 threshold = amount <= pettyLimit ? 50_001 : 6_500;
+        return _createPayloadAction(ActionType.Spend, threshold, abi.encode(recipient, amount, referenceId, categoryId));
+    }
+
+    function _createPayloadAction(ActionType aType, uint16 threshold, bytes memory payload)
+        internal
+        returns (uint256 actionId)
+    {
+        actionId = ++actionCount;
+        GovernanceAction storage action = actions[actionId];
+        action.actionType = aType;
+        action.target = address(this);
+        actionPayloads[actionId] = payload;
+        actionRules[actionId] = ActionRules(votingClock, threshold, address(0), leadershipVersion, totalWeight, 0);
+        hasVotedAction[actionId][msg.sender] = true;
+        uint256 voterWeight = memberWeights[msg.sender];
+        action.forVotes = voterWeight;
+        emit ActionProposed(actionId, aType, address(this), 0, msg.sender);
+        emit ActionVoted(actionId, msg.sender, voterWeight);
+        if (_isActionThresholdMet(actionId)) _executeAction(actionId);
     }
 
     function setTribunal(address newTribunal) external onlyAdmin {
@@ -627,7 +659,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     function setAdmin(address newAdmin) external onlyAdmin {
-        require(newAdmin != address(0), "Invalid admin");
+        if (newAdmin == address(0)) revert InvalidParam();
         address old = admin;
         admin = newAdmin;
         emit AdminSet(old, newAdmin);
@@ -644,9 +676,9 @@ contract Syndicate is Initializable, ReentrancyGuard {
         onlyTribunal
         nonReentrant
     {
-        require(token != address(0), "Invalid token");
-        require(to != address(0) && to != address(this), "Invalid recipient");
-        require(amount > 0, "Zero amount");
+        if (token == address(0) || to == address(0) || to == address(this) || amount == 0) {
+            revert InvalidParam();
+        }
 
         if (token == address(paymentToken)) {
             _seizePayment(to, amount, categoryId);
@@ -657,11 +689,10 @@ contract Syndicate is Initializable, ReentrancyGuard {
     }
 
     function _seizePayment(address to, uint256 amount, bytes32 categoryId) internal {
-        require(to != address(0) && to != address(this), "Invalid recipient");
-        require(amount > 0, "Zero amount");
+        if (to == address(0) || to == address(this) || amount == 0) revert InvalidParam();
         revenueDistributor.claimAccountFor(address(this));
         uint256 totalBal = paymentToken.balanceOf(address(this));
-        require(amount <= totalBal, "Insufficient balance");
+        if (amount > totalBal) revert BadState();
 
         uint256 opBal = operatingBalance();
         if (amount > opBal) {
@@ -671,7 +702,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
         paymentToken.forceApprove(address(revenueDistributor), amount);
         uint256 net =
             revenueDistributor.pay(categoryId, keccak256(abi.encode(address(this), ++settlementNonce)), amount, 0, to);
-        require(net == amount, "Judicial principal charges deferred");
+        if (net != amount) revert ChargesDeferred();
         emit JudicialPaymentSeized(to, amount);
     }
 
@@ -682,9 +713,9 @@ contract Syndicate is Initializable, ReentrancyGuard {
         returns (uint256 collectionId)
     {
         require(activeCollectionId == 0, "Active collection in progress");
-        require(targetAmount > 0, "Target must be positive");
-        require(members.length > 0 && totalWeight > 0, "No members or weight");
-        require(targetAmount >= members.length, "Target too small");
+        if (targetAmount == 0 || members.length == 0 || totalWeight == 0 || targetAmount < members.length) {
+            revert InvalidParam();
+        }
 
         collectionId = ++collectionCount;
         activeCollectionId = collectionId;
@@ -706,7 +737,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
                 q = Math.mulDiv(targetAmount, memberWeights[m], totalWeight);
                 allocated += q;
             }
-            require(q > 0, "Zero quota for member");
+            if (q == 0) revert InvalidParam();
             collectionQuotas[collectionId][m] = q;
         }
 
@@ -722,10 +753,10 @@ contract Syndicate is Initializable, ReentrancyGuard {
     /// @notice Member pays their exact proportional dues quota.
     function payQuota(uint256 collectionId) external nonReentrant {
         Collection storage col = collections[collectionId];
-        require(col.status == CollectionStatus.Active, "Collection not active");
+        if (col.status != CollectionStatus.Active) revert BadState();
 
         uint256 quota = collectionQuotas[collectionId][msg.sender];
-        require(quota > 0, "No quota for member");
+        if (quota == 0) revert InvalidMember();
         require(!hasPaidQuota[collectionId][msg.sender], "Quota already paid");
 
         hasPaidQuota[collectionId][msg.sender] = true;
@@ -747,7 +778,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
             ),
             msg.sender
         );
-        require(net == quota, "Refundable principal charges deferred");
+        if (net != quota) revert ChargesDeferred();
         emit QuotaPaid(collectionId, msg.sender, quota);
 
         if (col.paidCount == col.memberCount) {
@@ -761,7 +792,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     /// @notice Primus cancels an incomplete collection round, enabling refunds for members who already paid.
     function cancelCollection(uint256 collectionId) external onlyPrimus nonReentrant {
         Collection storage col = collections[collectionId];
-        require(col.status == CollectionStatus.Active, "Collection not active");
+        if (col.status != CollectionStatus.Active) revert BadState();
 
         col.status = CollectionStatus.Cancelled;
         activeCollectionId = 0;
@@ -772,13 +803,13 @@ contract Syndicate is Initializable, ReentrancyGuard {
     /// @notice Member claims back their paid dues from a cancelled collection.
     function claimRefund(uint256 collectionId) external nonReentrant {
         Collection storage col = collections[collectionId];
-        require(col.status == CollectionStatus.Cancelled, "Collection not cancelled");
+        if (col.status != CollectionStatus.Cancelled) revert BadState();
         require(hasPaidQuota[collectionId][msg.sender], "No payment to refund");
         require(!hasRefunded[collectionId][msg.sender], "Already refunded");
 
         hasRefunded[collectionId][msg.sender] = true;
         uint256 amount = collectionQuotas[collectionId][msg.sender];
-        require(amount > 0, "Zero refund");
+        if (amount == 0) revert InvalidParam();
 
         lockedCollectionFunds -= amount;
         revenueDistributor.claimAccountFor(address(this));
@@ -790,7 +821,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
             0,
             msg.sender
         );
-        require(net == amount, "Refundable principal charges deferred");
+        if (net != amount) revert ChargesDeferred();
 
         emit RefundClaimed(collectionId, msg.sender, amount);
     }

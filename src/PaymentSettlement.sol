@@ -177,7 +177,9 @@ abstract contract PaymentSettlement is OwnableUpgradeable, ReentrancyGuard, EIP7
         require(p.kind <= 2 && p.destination != address(0) && p.destination != address(this), "Invalid destination");
         JuvantiaPaymentRegistry.Rule memory rule = p.revision == 0
             ? paymentRegistry.currentRule(p.categoryId)
-            : paymentRegistry.quotedRule(p.categoryId, p.revision, p.issuedAt, p.expiresAt);
+            : (p.kind == 2 && p.expiresAt == 0 && authorizedRoles & 1 != 0)
+                ? paymentRegistry.tradeRule(p.categoryId, p.revision, p.issuedAt)
+                : paymentRegistry.quotedRule(p.categoryId, p.revision, p.issuedAt, p.expiresAt);
         require(rule.publicAccess || rule.sourceRoles & authorizedRoles != 0, "Restricted category");
         require(rule.destinations & (1 << p.kind) != 0, "Invalid destination kind");
         // Raw calls cannot choose a historical rate, even for public commercial categories.
