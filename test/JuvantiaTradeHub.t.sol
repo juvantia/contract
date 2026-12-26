@@ -352,6 +352,122 @@ contract JuvantiaTradeHubTest is ProtocolFixture {
         assertEq(aerarium.totalCollected(), 0);
     }
 
+    function createOrderWithRules(uint256 amount, uint256 price, bytes32 categoryId, uint256 minFill, bool allOrNothing)
+        internal
+        returns (uint256 id)
+    {
+        vm.startPrank(alice);
+        asset.approve(address(trade), amount);
+        id = trade.createOrder(address(asset), amount, price, categoryId, minFill, allOrNothing);
+        vm.stopPrank();
+    }
+
+    function testAllOrNothingOrderEnforcedOnChain() public {
+        bytes32 category = keccak256("SHARE_TRADE");
+        vm.startPrank(alice);
+        asset.approve(address(trade), 100 ether);
+        vm.expectRevert("Min fill unused for all-or-nothing");
+        trade.createOrder(address(asset), 100 ether, 2 ether, category, 1 ether, true);
+        vm.stopPrank();
+
+        vm.startPrank(alice);
+        asset.approve(address(trade), 100 ether);
+        vm.expectEmit(true, false, false, true, address(trade));
+        emit JuvantiaTradeHub.OrderRulesSet(0, 0, true);
+        uint256 id = trade.createOrder(address(asset), 100 ether, 2 ether, category, 0, true);
+        vm.stopPrank();
+        assertTrue(trade.orderAllOrNothing(id));
+        assertEq(trade.orderMinFill(id), 0);
+
+        vm.startPrank(bob);
+        euroToken.approve(address(revenue), 200 ether);
+        vm.expectRevert("All-or-nothing order");
+        trade.fillOrder(id, 50 ether);
+        vm.expectRevert("All-or-nothing order");
+        trade.fillOrder(id, 99 ether);
+        trade.fillOrder(id, 100 ether);
+        vm.stopPrank();
+
+        (,, uint256 remaining,, bool active) = trade.orders(id);
+        assertEq(remaining, 0);
+        assertFalse(active);
+        assertEq(asset.balanceOf(bob), 100 ether);
+
+        uint256 cancelId = createOrderWithRules(10 ether, 1 ether, category, 0, true);
+        vm.prank(alice);
+        trade.cancelOrder(cancelId);
+        assertEq(asset.balanceOf(alice), 99_900 ether);
+    }
+
+    function testMinFillOrderEnforcesThresholdAndAllowsRemainingTail() public {
+        bytes32 category = keccak256("SHARE_TRADE");
+        vm.startPrank(alice);
+        asset.approve(address(trade), 100 ether);
+        vm.expectRevert("Min fill exceeds amount");
+        trade.createOrder(address(asset), 100 ether, 2 ether, category, 101 ether, false);
+        vm.stopPrank();
+
+        vm.startPrank(alice);
+        asset.approve(address(trade), 100 ether);
+        vm.expectEmit(true, false, false, true, address(trade));
+        emit JuvantiaTradeHub.OrderRulesSet(0, 40 ether, false);
+        uint256 id = trade.createOrder(address(asset), 100 ether, 2 ether, category, 40 ether, false);
+        vm.stopPrank();
+        assertEq(trade.orderMinFill(id), 40 ether);
+        assertFalse(trade.orderAllOrNothing(id));
+
+        vm.startPrank(bob);
+        euroToken.approve(address(revenue), 200 ether);
+        vm.expectRevert("Below min fill");
+        trade.fillOrder(id, 39 ether);
+        // Leaves 30 ether (< minFill) as remaining tail.
+        trade.fillOrder(id, 70 ether);
+        vm.expectRevert("Below min fill");
+        trade.fillOrder(id, 20 ether);
+        // Full remaining tail is always fillable so dust cannot get trapped.
+        trade.fillOrder(id, 30 ether);
+        vm.stopPrank();
+
+        (,, uint256 remaining,, bool active) = trade.orders(id);
+        assertEq(remaining, 0);
+        assertFalse(active);
+        assertEq(asset.balanceOf(bob), 100 ether);
+        assertEq(revenue.tradeProceeds(address(asset), alice), 200 ether);
+    }
+
+    function testDefaultOrderRulesAndUpgradePreservation() public {
+        bytes32 category = keccak256("SHARE_TRADE");
+        uint256 id = createOrder(100 ether, 2 ether, category);
+        assertEq(trade.orderMinFill(id), 0);
+        assertFalse(trade.orderAllOrNothing(id));
+
+        JuvantiaTradeHub newImpl = new JuvantiaTradeHub();
+        trade.upgradeToAndCall(address(newImpl), "");
+
+        (address seller, address token, uint256 remaining, uint256 price, bool active) = trade.orders(id);
+        assertEq(seller, alice);
+        assertEq(token, address(asset));
+        assertEq(remaining, 100 ether);
+        assertEq(price, 2 ether);
+        assertTrue(active);
+        assertEq(trade.orderCategory(id), category);
+        assertEq(trade.orderExpiresAt(id), 0);
+        assertEq(trade.orderMinFill(id), 0);
+        assertFalse(trade.orderAllOrNothing(id));
+
+        vm.startPrank(bob);
+        euroToken.approve(address(revenue), 200 ether);
+        trade.fillOrder(id, 1 ether);
+        vm.stopPrank();
+        assertEq(asset.balanceOf(bob), 1 ether);
+
+        uint256 constrainedId = createOrderWithRules(50 ether, 1 ether, category, 0, true);
+        assertTrue(trade.orderAllOrNothing(constrainedId));
+        vm.prank(bob);
+        vm.expectRevert("All-or-nothing order");
+        trade.fillOrder(constrainedId, 25 ether);
+    }
+
     function testFuzzTradeAndYieldConservation(uint96 listed, uint96 bought, uint96 income) public {
         uint256 amount = bound(uint256(listed), 1, 100_000 ether);
         uint256 filled = bound(uint256(bought), 1, amount);

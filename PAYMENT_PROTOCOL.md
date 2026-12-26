@@ -76,8 +76,13 @@ Registration and source masks control debit authority, not the economic truth of
 Do not remove payer authentication when simplifying category semantics.
 
 distributeRevenue(asset,gross,categoryId) and processPayment use caller-supplied published categories.
-There is no default-category overload. TradeHub.createOrder(asset,amount,pricePerShare,categoryId)
-binds the seller category in appended orderCategory state, preserving the legacy Order tuple.
+There is no default-category overload. TradeHub.createOrder(asset,amount,pricePerShare,categoryId) binds the seller category in appended
+orderCategory state with default partial-fill rules, preserving the legacy Order tuple. The
+six-argument overload createOrder(asset,amount,pricePerShare,categoryId,minFill,allOrNothing)
+enforces minimum fill size (raw share base units) or single-transaction all-or-nothing buyouts
+on chain in fillOrder; a remaining balance below minFill can still be filled in full.
+orderMinFill and orderAllOrNothing are appended after orderCategory, emitting OrderRulesSet when
+either rule is non-default.
 There is no unclassified zero-tax route or depositTradeProceeds gateway.
 Trade buyers authorize Distributor directly; TradeHub holds shares but no withdrawal proceeds.
 
@@ -135,7 +140,8 @@ Distributor. The allocation has its own operation tax. Treasury shares are exclu
 totalAllocated measures gross. There is no local Consortium owner payout or duplicate earnings index.
 Collecting existing organization credits adds no tax.
 
-Current trade orders preserve their seller-selected category, price and revision for seven days; financial Consortium proposals for
+Current trade orders are open-ended (`orderExpiresAt = 0`) and preserve their seller-selected
+category, price and tax revision from listing; financial Consortium proposals preserve theirs for
 their 36-hour deadline. A private treasury sale is executed by its approved buyer, not by a vote
 that debits an arbitrary buyer. The public treasury-listing wrapper remains unimplemented.
 

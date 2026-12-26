@@ -38,6 +38,8 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
     mapping(uint256 => uint256) public orderExpiresAt;
     uint256 private fillNonce;
     mapping(uint256 => bytes32) public orderCategory;
+    mapping(uint256 => uint256) public orderMinFill;
+    mapping(uint256 => bool) public orderAllOrNothing;
 
     event OrderCreated(
         uint256 indexed orderId,
@@ -46,6 +48,7 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
         uint256 amount,
         uint256 pricePerToken
     );
+    event OrderRulesSet(uint256 indexed orderId, uint256 minFill, bool allOrNothing);
     event OrderFilled(uint256 indexed orderId, address indexed buyer, uint256 amount, uint256 totalCost);
     event OrderCancelled(uint256 indexed orderId);
 
@@ -76,9 +79,41 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
         nonReentrant
         returns (uint256)
     {
+        return _createOrder(assetToken, amount, pricePerToken, categoryId, 0, false);
+    }
+
+    /**
+     * @dev Create an order with on-chain execution constraints (`minFill` or `allOrNothing`).
+     * @param minFill Minimum share base units per partial fill (0 disables; must be 0 if `allOrNothing`).
+     * @param allOrNothing When true, buyers must fill the entire remaining order in one transaction.
+     */
+    function createOrder(
+        address assetToken,
+        uint256 amount,
+        uint256 pricePerToken,
+        bytes32 categoryId,
+        uint256 minFill,
+        bool allOrNothing
+    ) external nonReentrant returns (uint256) {
+        return _createOrder(assetToken, amount, pricePerToken, categoryId, minFill, allOrNothing);
+    }
+
+    function _createOrder(
+        address assetToken,
+        uint256 amount,
+        uint256 pricePerToken,
+        bytes32 categoryId,
+        uint256 minFill,
+        bool allOrNothing
+    ) internal returns (uint256) {
         require(amount > 0, "Amount must be > 0");
         require(pricePerToken > 0, "Price must be > 0");
         require(assetToken != address(0), "Invalid asset token");
+        if (allOrNothing) {
+            require(minFill == 0, "Min fill unused for all-or-nothing");
+        } else if (minFill > 0) {
+            require(minFill <= amount, "Min fill exceeds amount");
+        }
         require(revenueDistributor.registeredAssets(assetToken), "Unknown asset");
         JuvantiaPaymentRegistry.Rule memory rule = revenueDistributor.paymentRegistry().currentRule(categoryId);
         require(rule.destinations & 4 != 0 && rule.sourceRoles & 1 != 0, "Category does not permit trade");
@@ -100,7 +135,16 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
         orderRevision[orderId] = revenueDistributor.paymentRegistry().currentRevision(categoryId);
         orderOpenedAt[orderId] = block.timestamp;
         orderExpiresAt[orderId] = 0; // Orders never expire; tax revision stays locked from listing.
+        if (minFill > 0) {
+            orderMinFill[orderId] = minFill;
+        }
+        if (allOrNothing) {
+            orderAllOrNothing[orderId] = true;
+        }
         emit OrderCreated(orderId, msg.sender, assetToken, amount, pricePerToken);
+        if (minFill > 0 || allOrNothing) {
+            emit OrderRulesSet(orderId, minFill, allOrNothing);
+        }
         return orderId;
     }
 
@@ -111,6 +155,14 @@ contract JuvantiaTradeHub is Initializable, OwnableUpgradeable, UUPSUpgradeable,
         Order storage order = orders[orderId];
         require(order.isActive, "Order inactive");
         require(amount > 0 && amount <= order.amountRemaining, "Invalid amount");
+        if (orderAllOrNothing[orderId]) {
+            require(amount == order.amountRemaining, "All-or-nothing order");
+        } else {
+            uint256 minFill = orderMinFill[orderId];
+            if (minFill > 0) {
+                require(amount >= minFill || amount == order.amountRemaining, "Below min fill");
+            }
+        }
 
         // Euro-token base units per full share. Round up so splitting fills cannot underpay.
         uint256 totalCost = Math.mulDiv(amount, order.pricePerToken, 1e18, Math.Rounding.Ceil);
