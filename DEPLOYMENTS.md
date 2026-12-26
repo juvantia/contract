@@ -1,5 +1,19 @@
 # Juvantia Smart Contract Deployments
 
+## UUPS upgrade — on-chain TradeHub `minFill` & `allOrNothing` — 2026-12-27
+
+Upgraded from source [`ee7de4e`](https://github.com/juvantia/contract/commit/ee7de4e) on Gnosis Chiado (chain ID 10200).
+Both **deployment/upgrade transactions succeeded** (`status=0x1`) in block **24655970**.
+Independent RPC verification confirms the ERC-1967 implementation slot, proxy address (`0xae97…c1d2`), owner (`0x3bb6…Efd1`), and `nextOrderId()` (`0`), with `orderMinFill(0) == 0` and `orderAllOrNothing(0) == false`.
+
+Changes live on `JuvantiaTradeHub`:
+- Appended `orderMinFill` and `orderAllOrNothing` mappings, added `OrderRulesSet` event, added the 6-argument `createOrder(..., minFill, allOrNothing)` overload (keeping the 4-argument overload defaulting to `(0, false)`), and enforced both rules on-chain in `fillOrder` (allowing a full remaining tail below `minFill`).
+
+| Role | New address | Block | Transaction |
+| --- | --- | ---: | --- |
+| tradeImplementation | `0x162fa17a4676f590fc119b6340fec192944cd988` | 24655970 | `0x2cd7d7e34df87d8063df866c24bb0f9c949a3ea2163848cb4d3703f85da7eb2d` |
+| trade upgrade (`0xae97…c1d2`) | `0x162fa17a4676f590fc119b6340fec192944cd988` | 24655970 | `0x88ff8a799fa8d072fbe5b7328ddb92c3f259ac79692244980840a20e29303b2c` |
+
 ## UUPS upgrade — open-ended TradeHub orders & vote-governed Syndicate — 2026-12-26
 
 Upgraded from source [`30e910d`](https://github.com/juvantia/contract/commit/30e910d) on Gnosis Chiado (chain ID 10200).
