@@ -1,5 +1,20 @@
 # Juvantia Smart Contract Deployments
 
+## UUPS upgrade — `Syndicate.claimDeviceRevenue` — 2026-12-27
+
+Upgraded from source [`dfa676b`](https://github.com/juvantia/contract/commit/dfa676b) on Gnosis Chiado (chain ID 10200).
+All **3 deployment/upgrade transactions succeeded** (`status=0x1`) in block **24668330**.
+Independent RPC verification confirms the ERC-1967 implementation slot (`0x53a2…ab4b`), `syndicateImplementation()` (`0x6180…cb96`, `24,077 B` runtime containing selector `0x4f49192e` for `claimDeviceRevenue(address)`), proxy address (`0x8a6e…50c1`), owner (`0x3bb6…Efd1`), `paymentToken()` (`0x7a47…aB71`), `revenueDistributor()` (`0x99C4…09C8`), and `syndicatesCount()` (`0`).
+
+Changes live on `SyndicateFactory` / new `Syndicate` clones:
+- Added `claimDeviceRevenue(address assetToken)` (`onlyMember`, `nonReentrant`) and `DeviceRevenueReceived(address indexed assetToken, uint256 amount)` so active members can sweep accrued owner earnings from Syndicate-held APU assets directly into the Syndicate's operating balance without affecting locked collection funds.
+
+| Role | New address | Block | Transaction |
+| --- | --- | ---: | --- |
+| syndicateImplementation | `0x61800a39a534b0740527a19a0c7546ff3a0acb96` | 24668330 | `0xb938bec304aacffa28153c4a52f2f4675b33db1da6f90ff46b7abdff377c971e` |
+| syndicateFactoryImplementation | `0x53a2b21ee1ebf17204445162c1891ca617e3ab4b` | 24668330 | `0x85889844f38e8dea8e4dfa55f0df833122a5b9f7c87a37f2e2d4baccef36faca` |
+| syndicateFactory upgrade (`0x8a6e…50c1`) | `0x53a2b21ee1ebf17204445162c1891ca617e3ab4b` | 24668330 | `0x891876144c6843e0248792c04fee68f2374fa6c56e1e5de8634ab8dc7473cf84` |
+
 ## UUPS upgrade — on-chain TradeHub `minFill` & `allOrNothing` — 2026-12-27
 
 Upgraded from source [`ee7de4e`](https://github.com/juvantia/contract/commit/ee7de4e) on Gnosis Chiado (chain ID 10200).
