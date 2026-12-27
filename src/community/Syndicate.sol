@@ -136,6 +136,7 @@ contract Syndicate is Initializable, ReentrancyGuard {
     event InvitationCancelled(address indexed invitee);
     event OperatingDeposit(address indexed payer, bytes32 indexed referenceId, uint256 amount);
     event OperatingSpent(address indexed recipient, bytes32 indexed referenceId, uint256 amount);
+    event DeviceRevenueReceived(address indexed assetToken, uint256 amount);
     event ActionProposed(
         uint256 indexed actionId, ActionType indexed actionType, address indexed target, uint8 grade, address proposer
     );
@@ -611,6 +612,15 @@ contract Syndicate is Initializable, ReentrancyGuard {
             msg.sender
         );
         emit OperatingDeposit(msg.sender, referenceId, amount);
+    }
+
+    /// @notice Member claims accrued owner earnings from a Syndicate-held asset into the operating balance.
+    function claimDeviceRevenue(address assetToken) external onlyMember nonReentrant returns (uint256 amount) {
+        uint256 beforeBalance = paymentToken.balanceOf(address(this));
+        revenueDistributor.claim(assetToken);
+        amount = paymentToken.balanceOf(address(this)) - beforeBalance;
+        if (amount == 0) revert BadState();
+        emit DeviceRevenueReceived(assetToken, amount);
     }
 
     /// @notice Propose updating both spending limits together (>= 65% points vote).

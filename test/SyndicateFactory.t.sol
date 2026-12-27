@@ -691,4 +691,75 @@ contract SyndicateFactoryTest is SyndicateFactoryFixture {
         vm.expectRevert("Already refunded");
         syndicate.claimRefund(colId);
     }
+
+    function testSyndicateClaimsOwnedAssetRevenueIntoOperatingBalance() public {
+        bytes32 draftId = keccak256("syn-asset-rev");
+        SyndicateFactory.SyndicateDeploymentVoucher memory voucher = _buildVoucher(draftId, 0);
+        Syndicate syndicate = Syndicate(factory.createSyndicate(voucher, _signVoucher(voucher)));
+
+        // Syndicate acquires 30% (30,000 APU) of the registered Robulus asset
+        vm.prank(alice);
+        assertTrue(asset.transfer(address(syndicate), 30_000 ether));
+
+        // 1,000 EURO distributed to the asset pool -> Syndicate accrues 300 EURO
+        revenue.distributeRevenue(address(asset), 1_000 ether, keccak256("ASSET_REVENUE"));
+        assertEq(revenue.claimable(address(asset), address(syndicate)), 300 ether);
+        assertEq(syndicate.operatingBalance(), 0);
+
+        // Non-member cannot trigger claimDeviceRevenue
+        vm.prank(carol);
+        vm.expectRevert(Syndicate.IneligibleVoter.selector);
+        syndicate.claimDeviceRevenue(address(asset));
+
+        // Active member claims accrued revenue into Syndicate's operating balance
+        vm.expectEmit(true, false, false, true, address(syndicate));
+        emit Syndicate.DeviceRevenueReceived(address(asset), 300 ether);
+        vm.prank(bob);
+        uint256 claimed = syndicate.claimDeviceRevenue(address(asset));
+        assertEq(claimed, 300 ether);
+        assertEq(euroToken.balanceOf(address(syndicate)), 300 ether);
+        assertEq(syndicate.operatingBalance(), 300 ether);
+        assertEq(revenue.claimable(address(asset), address(syndicate)), 0);
+
+        // Claiming again with zero accrued revenue reverts
+        vm.prank(alice);
+        vm.expectRevert(Syndicate.BadState.selector);
+        syndicate.claimDeviceRevenue(address(asset));
+
+        // Claimed revenue is immediately usable through governed spending
+        vm.prank(alice);
+        syndicate.proposeSpend(carol, 200 ether, keccak256("syn-from-rev"), keccak256("OPERATING_EXPENSE"));
+        assertEq(revenue.accountRevenue(carol), 200 ether);
+        assertEq(syndicate.operatingBalance(), 100 ether);
+    }
+
+    function testSyndicateAssetRevenueRemainsSeparateFromLockedCollection() public {
+        bytes32 draftId = keccak256("syn-rev-lock");
+        SyndicateFactory.SyndicateDeploymentVoucher memory voucher = _buildVoucher(draftId, 0);
+        Syndicate syndicate = Syndicate(factory.createSyndicate(voucher, _signVoucher(voucher)));
+
+        vm.prank(alice);
+        assertTrue(asset.transfer(address(syndicate), 30_000 ether));
+
+        // Start a collection and have Bob pay 200 EURO (locked until Alice pays)
+        vm.prank(alice);
+        uint256 colId = syndicate.startCollection(
+            3_400 ether, keccak256("NextRover"), keccak256("SYNDICATE_QUOTA"), keccak256("SYNDICATE_REFUND")
+        );
+        deal(address(euroToken), bob, 500 ether);
+        vm.prank(bob);
+        euroToken.approve(address(revenue), 200 ether);
+        vm.prank(bob);
+        syndicate.payQuota(colId);
+        assertEq(syndicate.lockedCollectionFunds(), 200 ether);
+        assertEq(syndicate.operatingBalance(), 0);
+
+        // Claiming 300 EURO of asset revenue increases operatingBalance without unlocking collection funds
+        revenue.distributeRevenue(address(asset), 1_000 ether, keccak256("ASSET_REVENUE"));
+        vm.prank(alice);
+        uint256 claimed = syndicate.claimDeviceRevenue(address(asset));
+        assertEq(claimed, 300 ether);
+        assertEq(syndicate.lockedCollectionFunds(), 200 ether);
+        assertEq(syndicate.operatingBalance(), 300 ether);
+    }
 }
